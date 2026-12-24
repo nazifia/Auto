@@ -122,10 +122,16 @@ Two halves, and only both together put a browser on your screen:
    ```
 
    Elevated. That parks the `N8NBrowserAgent` service at Manual and writes a
-   Startup-folder script that runs the agent as you at logon. Both cannot run
-   at once - they would race for port 3001. The cost is that a run now needs
-   someone logged in; the 07:00 UTC schedule fires into nothing at a login
-   screen. Re-run the same script with no switch to put the service back.
+   Startup-folder script that runs `scripts\supervise-agent.js` as you at logon.
+   The supervisor respawns `src/server.js` if it exits and waits instead of
+   starting a second copy when 3001 already has a listener — so a crashed or
+   closed agent window no longer produces `The service refused the connection -
+   perhaps it is offline` (n8n's `ECONNREFUSED` wording) on `Start job`. Both
+   workflows' HTTP nodes retry four times with a 3s gap for brief gaps. Both
+   agent instances cannot run at once - they would race for port 3001. The cost
+   is that a run now needs someone logged in; the 07:00 UTC schedule fires into
+   nothing at a login screen. Re-run the same script with no switch to put the
+   service back.
 
 ## Gotchas hit while wiring this up
 

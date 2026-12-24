@@ -93,6 +93,15 @@ the migration notes are in `n8n/README.md`.
   also puts `/run` on the LAN, where `AGENT_TOKEN` is the only guard (the
   server refuses to start without it on a non-local bind). On loopback,
   `HOST=127.0.0.1`, neither applies.
+- `The service refused the connection - perhaps it is offline` from an n8n
+  HTTP Request node is n8n's `ECONNREFUSED` wording. Here it means
+  `Start job` / `Start jobs` could not reach `http://127.0.0.1:3001/run` —
+  the agent was not running, not a lack of internet. In `-Session` mode the
+  Startup-folder launcher now runs `scripts/supervise-agent.js`, which
+  respawns `src/server.js` if it exits and avoids a duplicate listener; both
+  workflow HTTP nodes also retry four times with a 3s gap for startup blips.
+  A scheduled run with nobody logged in still needs the service
+  (`install-service.ps1` with no switch, elevated).
 - `AGENT_TOKEN` (inbound) and `CALLBACK_TOKEN` (outbound) are separate on
   purpose: the callback URL comes from the caller, so the inbound token must
   never be sent out with it. That URL is also an SSRF lever — `/run` will only

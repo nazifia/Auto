@@ -10,6 +10,8 @@
     from the Startup folder in the logged-in user's session instead, which is
     the only way a headful browser is visible to anyone. Runs then need someone
     logged in - a schedule that fires at the login screen has no agent to call.
+    The Startup script launches scripts\supervise-agent.js, which respawns the
+    agent if it exits and skips starting a second copy when one already listens.
 
     Must be run elevated: creating a service and running it as LocalSystem both
     need admin. Re-running is safe — the service is reconfigured, not duplicated.
@@ -165,7 +167,7 @@ if ($Session) {
     @(
         "@echo off",
         "cd /d `"$projectRoot`"",
-        "start `"n8n browser agent`" /min cmd /c `"node src\server.js >> logs\agent.log 2>&1`""
+        "start `"n8n browser agent`" /min cmd /c `"node scripts\supervise-agent.js >> logs\agent.log 2>&1`""
     ) | Set-Content -Path $startupScript -Encoding ASCII
 
     Write-Host "Wrote $startupScript - the agent starts in your session at logon."
