@@ -37,23 +37,31 @@ The `Every day 07:00 UTC` trigger is enabled, so the flow runs itself daily.
 It fires at 07:00 UTC only because the workflow pins `settings.timezone` to
 `Etc/UTC`; without that, n8n applies its `America/New_York` default and the node
 runs four hours late. Keep that key in any flow copied from this one.
-Both halves of the chain are Windows services, auto-start, LocalSystem, restart
-on crash — installed from an **elevated** PowerShell:
+Both halves of the chain are Windows services, auto-start, auto-restart on
+crash, installed from an **elevated** PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1        # N8NBrowserAgent
 powershell -ExecutionPolicy Bypass -File scripts\install-n8n-service.ps1    # N8N
 ```
 
-Both take `-Remove`. `install-service.ps1` also deletes the older
-Startup-folder script, which only ran at logon and would fight the service for
-the port.
+Both take `-Remove`. `install-service.ps1` removes any older Startup-folder
+launcher, which only ran at logon and would fight the service for the port.
+The agent service also sets `FORCE_HEADLESS=true`: session 0 has no desktop,
+so even a workflow that sends `"browser": { "headless": false }` runs headless
+instead of hanging every navigation. Re-run the installer after switching
+node versions or editing the service environment.
 
 | | `N8NBrowserAgent` | `N8N` |
 |---|---|---|
 | runs | `src/server.js` on 3001 | `n8n start` on 5678 |
 | logs | `logs/service.log` | `C:\ProgramData\n8n\logs\n8n.log` |
 | data | this project | `C:\ProgramData\n8n\.n8n` |
+
+`install-service.ps1 -Session` swaps the agent service for the hidden logon
+Scheduled Task `N8NBrowserAgent-Session`, which runs in your desktop session so
+a headful browser is actually visible. Switch back with the same script and no
+`-Session` for unattended runs (headless, session 0).
 
 **Docker is out of the chain.** n8n used to run in a container, but Docker
 Desktop starts at user *logon* — no logon, no container, no trigger, and the
@@ -105,7 +113,10 @@ the service wrote as SYSTEM.
 is a service*. LocalSystem runs in session 0, which has no desktop, and a
 headful chromium there does not draw an invisible window -- it hangs, and
 `page.goto` burns its whole timeout on every run while the same navigation from
-a normal user session finishes in a few seconds.
+a normal user session finishes in a few seconds. `install-service.ps1` therefore
+sets `FORCE_HEADLESS=true`, and `Browser` overrides any job-level
+`"browser": { "headless": false }` under it so a workflow cannot break the
+service.
 
 ### Watching a run
 
@@ -121,17 +132,22 @@ Two halves, and only both together put a browser on your screen:
    powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1 -Session
    ```
 
-   Elevated. That parks the `N8NBrowserAgent` service at Manual and writes a
-   Startup-folder script that runs `scripts\supervise-agent.js` as you at logon.
-   The supervisor respawns `src/server.js` if it exits and waits instead of
-   starting a second copy when 3001 already has a listener — so a crashed or
-   closed agent window no longer produces `The service refused the connection -
-   perhaps it is offline` (n8n's `ECONNREFUSED` wording) on `Start job`. Both
-   workflows' HTTP nodes retry four times with a 3s gap for brief gaps. Both
-   agent instances cannot run at once - they would race for port 3001. The cost
-   is that a run now needs someone logged in; the 07:00 UTC schedule fires into
-   nothing at a login screen. Re-run the same script with no switch to put the
-   service back.
+   Elevated. That parks the `N8NBrowserAgent` service at Manual and registers
+   the hidden logon Scheduled Task `N8NBrowserAgent-Session` (auto-restart, runs
+   `scripts\supervise-agent.js` through a hidden VBS launcher, so there is no
+   console window to close by accident). The task runs in your desktop session
+   as you, so a job with `"browser": { "headless": false }` really opens a
+   visible Chromium window. The supervisor respawns `src/server.js` if it exits
+   and waits instead of starting a second copy when 3001 already has a listener
+   — so a crashed or closed agent process no longer produces `The service
+   refused the connection - perhaps it is offline` (n8n's `ECONNREFUSED`
+   wording) on `Start job`. Both workflows' HTTP nodes retry ten times with a
+   5s gap for brief gaps. Both agent instances cannot run at once - they would
+   race for port 3001. The cost is that a run now needs someone logged in; the
+   07:00 UTC schedule fires into nothing at a login screen. Re-run the same
+   script with no switch to put the auto-start (headless) service back. Use
+   `-Session` when you want to watch the browser; use the service for
+   unattended/scheduled runs.
 
 ## Gotchas hit while wiring this up
 

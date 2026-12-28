@@ -6,12 +6,13 @@
         powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1 -Session
         powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1 -Remove
 
-    -Session is the opposite trade: the service is parked and the agent runs
-    from the Startup folder in the logged-in user's session instead, which is
-    the only way a headful browser is visible to anyone. Runs then need someone
+    -Session puts the agent in your logged-in desktop session instead, which is
+    the only way a headful browser is visible to anyone. It parks the service,
+    registers a hidden logon Scheduled Task (`N8NBrowserAgent-Session`) that
+    runs scripts\supervise-agent.js, and starts it now. Runs then need someone
     logged in - a schedule that fires at the login screen has no agent to call.
-    The Startup script launches scripts\supervise-agent.js, which respawns the
-    agent if it exits and skips starting a second copy when one already listens.
+    The supervisor respawns the agent if it exits and skips starting a second
+    copy when one already listens.
 
     Must be run elevated: creating a service and running it as LocalSystem both
     need admin. Re-running is safe — the service is reconfigured, not duplicated.
@@ -33,9 +34,51 @@ $serviceName = "N8NBrowserAgent"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $logDirectory = Join-Path $projectRoot "logs"
 
-# The Startup-folder script does the same job at logon. Two of them would race
+# Legacy Startup-folder scripts from older installs. Two launchers would race
 # for the port, and the loser dies with EADDRINUSE.
 $startupScript = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\n8n-browser-agent.cmd"
+$startupVbs = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Startup\n8n-browser-agent.vbs"
+$sessionTask = "N8NBrowserAgent-Session"
+$launcher = Join-Path $logDirectory "start-agent-hidden.vbs"
+$taskUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+
+function Remove-SessionTask {
+
+    Unregister-ScheduledTask -TaskName $sessionTask -Confirm:$false -ErrorAction SilentlyContinue
+
+}
+
+function Get-Port {
+
+    $port = 3001
+    $line = Select-String -Path (Join-Path $projectRoot ".env") -Pattern "^PORT=(\d+)" -ErrorAction SilentlyContinue
+
+    if ($line) {
+        $port = [int] $line.Matches[0].Groups[1].Value
+    }
+
+    return $port
+
+}
+
+function Wait-Health([int] $port, [int] $seconds) {
+
+    $deadline = (Get-Date).AddSeconds($seconds)
+
+    while ((Get-Date) -lt $deadline) {
+
+        try {
+            return Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 3
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+
+    }
+
+    throw "Agent did not answer http://127.0.0.1:$port/health within $seconds seconds. See $logDirectory\agent.log."
+
+}
 
 function Assert-Elevated {
 
@@ -122,21 +165,32 @@ $existing = Get-Service $serviceName -ErrorAction SilentlyContinue
 
 if ($Remove) {
 
-    if (-not $existing) {
+    Remove-SessionTask
 
-        Write-Host "$serviceName is not installed — nothing to remove."
+    if ($existing) {
 
-        exit 0
+        $nssm = Get-Nssm
+
+        & $nssm stop $serviceName | Out-Null
+
+        & $nssm remove $serviceName confirm
+
+        Write-Host "Removed $serviceName. The agent is no longer running at boot."
+
+    } else {
+
+        Write-Host "$serviceName is not installed - nothing to remove."
 
     }
 
-    $nssm = Get-Nssm
+    foreach ($path in @($startupScript, $startupVbs, $launcher)) {
 
-    & $nssm stop $serviceName | Out-Null
+        if (Test-Path $path) {
+            Remove-Item $path
+            Write-Host "Removed $path"
+        }
 
-    & $nssm remove $serviceName confirm
-
-    Write-Host "Removed $serviceName. The agent is no longer running at boot."
+    }
 
     exit 0
 
@@ -163,33 +217,65 @@ if ($Session) {
     }
 
     $agentLog = Join-Path $logDirectory "agent.log"
+    $node = Get-NodePath
+
+    # A visible console (or a Startup-folder .cmd that pops one) can be closed
+    # by accident, taking the supervisor and the agent with it. The scheduled
+    # task runs this hidden VBS launcher and restarts it if it fails.
+    $vbsCommand = 'cmd /c cd /d "{0}" && "{1}" scripts\supervise-agent.js >> logs\agent.log 2>&1' -f $projectRoot, $node
 
     @(
-        "@echo off",
-        "cd /d `"$projectRoot`"",
-        "start `"n8n browser agent`" /min cmd /c `"node scripts\supervise-agent.js >> logs\agent.log 2>&1`""
-    ) | Set-Content -Path $startupScript -Encoding ASCII
+        'Set shell = CreateObject("WScript.Shell")',
+        ('shell.Run "' + $vbsCommand.Replace('"', '""') + '", 0, False')
+    ) | Set-Content -Path $launcher -Encoding ASCII
 
-    Write-Host "Wrote $startupScript - the agent starts in your session at logon."
+    foreach ($path in @($startupScript, $startupVbs)) {
 
-    Start-Process -FilePath $startupScript -WindowStyle Hidden
+        if (Test-Path $path) {
+            Remove-Item $path
+        }
 
-    Start-Sleep -Seconds 3
-
-    $port = 3001
-
-    $line = Select-String -Path (Join-Path $projectRoot ".env") -Pattern "^PORT=(\d+)" -ErrorAction SilentlyContinue
-
-    if ($line) {
-        $port = [int] $line.Matches[0].Groups[1].Value
     }
 
-    $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 15
+    # Replace any supervisor/server left from a previous -Session run so the
+    # task owns a fresh process tree. Do not touch chrome.exe itself.
+    Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+        Where-Object { $_.CommandLine -like "*src\server.js*" -or $_.CommandLine -like "*supervise-agent.js*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+    $action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$launcher`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+    $settings = New-ScheduledTaskSettingsSet `
+        -Hidden `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -MultipleInstances IgnoreNew `
+        -RestartCount 999 `
+        -RestartInterval (New-TimeSpan -Minutes 1)
+    $principal = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Limited
+
+    Register-ScheduledTask `
+        -TaskName $sessionTask `
+        -Action $action `
+        -Trigger $trigger `
+        -Settings $settings `
+        -Principal $principal `
+        -Description "Runs the n8n browser agent in the logged-in desktop session so browsers are visible." `
+        -Force | Out-Null
+
+    Write-Host "Registered Scheduled Task $sessionTask for $taskUser - hidden, at logon, auto-restart."
+
+    Start-ScheduledTask -TaskName $sessionTask
+
+    $port = Get-Port
+    $health = Wait-Health $port 20
 
     Write-Host ""
-    Write-Host "Agent running in session $((Get-Process -Id $PID).SessionId) - /health says $($health.Content)"
+    Write-Host "Agent running in your desktop session - /health says $($health.Content)"
     Write-Host "Logs: $agentLog"
-    Write-Host "Back to the service: powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1"
+    Write-Host "Task: $sessionTask (visible browser at logon; requires someone logged in)"
+    Write-Host "Back to the headless service: powershell -ExecutionPolicy Bypass -File scripts\install-service.ps1"
 
     exit 0
 
@@ -202,23 +288,29 @@ if (-not (Test-Path $logDirectory)) {
     New-Item -ItemType Directory -Path $logDirectory | Out-Null
 }
 
-if (Test-Path $startupScript) {
+Remove-SessionTask
 
-    Remove-Item $startupScript
+foreach ($path in @($startupScript, $startupVbs, $launcher)) {
 
-    Write-Host "Removed the Startup-folder script — the service replaces it."
+    if (Test-Path $path) {
+
+        Remove-Item $path
+
+        Write-Host "Removed launcher $path - the service replaces it."
+
+    }
 
 }
 
-# A server already listening on the port would leave the service stuck in a
-# restart loop against EADDRINUSE.
+# A server or session supervisor already running would leave the service stuck
+# in a restart loop against EADDRINUSE.
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-    Where-Object { $_.CommandLine -like "*src\server.js*" } |
+    Where-Object { $_.CommandLine -like "*src\server.js*" -or $_.CommandLine -like "*supervise-agent.js*" } |
     ForEach-Object {
 
         Write-Host "Stopping the agent already running as PID $($_.ProcessId)."
 
-        Stop-Process -Id $_.ProcessId -Force
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 
     }
 
@@ -243,7 +335,12 @@ if ($existing) {
 # LocalSystem has its own profile, so Playwright would look for browsers under
 # C:\Windows\System32\config\systemprofile and find none. Point it at the set
 # that is already downloaded for this user.
-& $nssm set $serviceName AppEnvironmentExtra "PLAYWRIGHT_BROWSERS_PATH=$env:LOCALAPPDATA\ms-playwright"
+#
+# FORCE_HEADLESS is load-bearing: this service is in session 0, which has no
+# desktop. Any job or workflow that asks for "browser": { "headless": false }
+# would otherwise hang page.goto until navigation times out, and the batch
+# would look like the agent was offline again.
+& $nssm set $serviceName AppEnvironmentExtra "PLAYWRIGHT_BROWSERS_PATH=$env:LOCALAPPDATA\ms-playwright" "FORCE_HEADLESS=true"
 
 & $nssm set $serviceName AppStdout (Join-Path $logDirectory "service.log")
 & $nssm set $serviceName AppStderr (Join-Path $logDirectory "service.log")
@@ -255,17 +352,8 @@ if ($existing) {
 
 & $nssm start $serviceName
 
-Start-Sleep -Seconds 3
-
-$port = 3001
-
-$line = Select-String -Path (Join-Path $projectRoot ".env") -Pattern "^PORT=(\d+)" -ErrorAction SilentlyContinue
-
-if ($line) {
-    $port = [int] $line.Matches[0].Groups[1].Value
-}
-
-$health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/health" -UseBasicParsing -TimeoutSec 10
+$port = Get-Port
+$health = Wait-Health $port 15
 
 Write-Host ""
 Write-Host "$serviceName is $((Get-Service $serviceName).Status) — /health says $($health.Content)"

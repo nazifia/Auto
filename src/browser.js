@@ -10,6 +10,14 @@ class Browser {
     constructor(options = {}) {
 
         this.options = { ...config.browser, ...options };
+
+        // A Windows service runs in session 0 with no desktop. A job asking
+        // for a visible browser there would simply hang, so the service
+        // installer sets FORCE_HEADLESS and the job's override loses.
+        if (config.browser.forceHeadless) {
+            this.options.headless = true;
+        }
+
         this.browser = null;
         this.context = null;
         this.page = null;

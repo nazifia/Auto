@@ -1,6 +1,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert");
+const { execFileSync } = require("node:child_process");
 const http = require("node:http");
+const path = require("node:path");
 
 const { listening, probeHost } = require("../scripts/supervise-agent");
 
@@ -33,5 +35,21 @@ test("listening reflects whether the agent port has a live listener", async () =
     }
 
     assert.equal(await listening(port, "127.0.0.1"), false);
+
+});
+
+test("service FORCE_HEADLESS overrides a job's headless:false", () => {
+
+    const script = 'const Browser = require("./src/browser");'
+        + 'const b = new Browser({ headless: false });'
+        + 'console.log("RESULT=" + b.options.headless);';
+
+    const out = execFileSync(process.execPath, ["-e", script], {
+        cwd: path.join(__dirname, ".."),
+        env: { ...process.env, FORCE_HEADLESS: "true" },
+        encoding: "utf8"
+    });
+
+    assert.match(out, /RESULT=true/);
 
 });

@@ -86,8 +86,8 @@
       "typeVersion": 4.2,
       "position": [480, 300],
       "retryOnFail": true,
-      "maxTries": 4,
-      "waitBetweenTries": 3000,
+      "maxTries": 10,
+      "waitBetweenTries": 5000,
       "credentials": {
         "httpHeaderAuth": {
           "id": "agent-token",

@@ -20,6 +20,12 @@ module.exports = {
 
         headless: bool(process.env.HEADLESS, false),
 
+        // Set by the Windows service installer. Session 0 has no desktop, so a
+        // headful chromium there hangs page.goto until navigation times out.
+        // Overrides any job-level "browser": { "headless": false } so a
+        // workflow cannot make the background agent hang itself.
+        forceHeadless: bool(process.env.FORCE_HEADLESS, false),
+
         slowMo: num(process.env.SLOW_MO, 150),
 
         timeout: num(process.env.TIMEOUT, 30000),

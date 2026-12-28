@@ -96,21 +96,28 @@ the migration notes are in `n8n/README.md`.
 - `The service refused the connection - perhaps it is offline` from an n8n
   HTTP Request node is n8n's `ECONNREFUSED` wording. Here it means
   `Start job` / `Start jobs` could not reach `http://127.0.0.1:3001/run` —
-  the agent was not running, not a lack of internet. In `-Session` mode the
-  Startup-folder launcher now runs `scripts/supervise-agent.js`, which
-  respawns `src/server.js` if it exits and avoids a duplicate listener; both
-  workflow HTTP nodes also retry four times with a 3s gap for startup blips.
-  A scheduled run with nobody logged in still needs the service
-  (`install-service.ps1` with no switch, elevated).
+  the agent was not running, not a lack of internet. In `-Session` mode a
+  hidden Scheduled Task (`N8NBrowserAgent-Session`) runs
+  `scripts/supervise-agent.js` at logon with auto-restart; the supervisor
+  respawns `src/server.js` if it exits and avoids a duplicate listener. Both
+  workflow HTTP nodes also retry ten times with a 5s gap for startup blips.
+  Prefer the auto-start service (`install-service.ps1` with no switch,
+  elevated) for unattended/scheduled runs: it also sets
+  `FORCE_HEADLESS=true` so `browser.headless: false` in a workflow cannot hang
+  session 0. A scheduled run with nobody logged in needs the service. Switch
+  to `-Session` when you want to watch the browser window on the desktop.
 - `AGENT_TOKEN` (inbound) and `CALLBACK_TOKEN` (outbound) are separate on
   purpose: the callback URL comes from the caller, so the inbound token must
   never be sent out with it. That URL is also an SSRF lever — `/run` will only
   POST to `http(s)`, and `CALLBACK_HOSTS` narrows it to named hosts when set.
 - A visible browser is two changes, not one: the job needs
   `"browser": { "headless": false }` (per-job, overriding `HEADLESS`), *and*
-  the agent has to run in a logged-in session — `install-service.ps1 -Session`
-  parks the LocalSystem service and starts it from the Startup folder instead.
-  Session 0 has no desktop, so a headful chromium there is invisible either way.
+  the agent has to run in a logged-in session. `install-service.ps1 -Session`
+  parks the LocalSystem service and registers the hidden logon Scheduled Task
+  `N8NBrowserAgent-Session` (auto-restart, runs `scripts/supervise-agent.js`,
+  no closeable console). Session 0 has no desktop, so a headful chromium there
+  is invisible or hangs either way. Session mode requires someone logged in;
+  the headless service is the choice for unattended/scheduled runs.
 - `429` from `/run` means the queue is full (`MAX_QUEUE`) — retry later.
 - Jobs on the same host never run in parallel (one session file, one login);
   different hosts do, up to `CONCURRENCY`.
